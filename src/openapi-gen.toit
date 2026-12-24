@@ -423,8 +423,11 @@ class ApiGenerator:
     (openapi.tags or []).do: | tag/Tag |
       tag-descriptions[tag.name] = tag.description
 
-    tag-classes := {:}     // tag-name → toit-gen.Class
-    tag-operations := {:}  // tag-name → list of [path, method, Operation, parameters]
+    // Different tags can lead to the same class name, like "pets" and "Pets", or
+    // a tag "default" and operations without a tag. They share a class.
+    tag-names := {:}       // class-name → first tag-name
+    tag-classes := {:}     // class-name → toit-gen.Class
+    tag-operations := {:}  // class-name → list of [path, method, Operation, parameters]
 
     openapi.paths.paths.do: | path/string path-item/PathItem |
       PathItem.OPERATION-KINDS.do: | method/string |
@@ -433,22 +436,23 @@ class ApiGenerator:
         tag-name := (operation.tags and not operation.tags.is-empty)
             ? operation.tags.first
             : ""
-        ops := tag-operations.get tag-name --init=: []
+        class-name := tag-name == ""
+            ? "DefaultApi"
+            : "$(namer.toit-class-name tag-name)Api"
+        tag-names.get class-name --init=: tag-name
+        ops := tag-operations.get class-name --init=: []
         ops.add [path, method, operation, effective-parameters_ path-item operation]
 
-    tag-operations.do: | tag-name/string _ |
-      preferred := tag-name == ""
-          ? "DefaultApi"
-          : "$(namer.toit-class-name tag-name)Api"
-      tag-classes[tag-name] = library.add-class preferred
+    tag-operations.do: | class-name/string _ |
+      tag-classes[class-name] = library.add-class class-name
 
     tag-classes.do: | _ tag-class/toit-gen.Class |
       add-tag-getter_ api-class tag-class inherited-api-client_
 
-    tag-classes.do: | tag-name/string tag-class/toit-gen.Class |
-      description := tag-descriptions.get tag-name
+    tag-classes.do: | class-name/string tag-class/toit-gen.Class |
+      description := tag-descriptions.get tag-names[class-name]
       if description: tag-class.toitdoc = [description]
-      build-tag-class_ tag-class --operations=tag-operations[tag-name]
+      build-tag-class_ tag-class --operations=tag-operations[class-name]
 
     return program
 
@@ -616,11 +620,24 @@ class ApiGenerator:
     body.assign (toit-gen.Ref api-client-field) (toit-gen.Ref client-param)
     tag-class.add-constructor --parameters=[client-param] body
 
+    used-names := {}
     operations.do: | entry/List |
+      path/string := entry[0]
+      method/string := entry[1]
+      operation/Operation := entry[2]
+      name := operation.operation-id
+          ? namer.toit-member-name operation.operation-id
+          : name-from-path_ path method
+      // The IDs "getPet" and "get-pet", or the paths "/a/b" and "/a-b", give the
+      // same name.
+      unique-name := name
+      for i := 2; used-names.contains unique-name; i++: unique-name = "$name-$i"
+      used-names.add unique-name
       build-operation_ tag-class
-          --path=entry[0]
-          --method=entry[1]
-          --operation=entry[2]
+          --op-name=unique-name
+          --path=path
+          --method=method
+          --operation=operation
           --parameters=entry[3]
           --api-client-field=api-client-field
 
@@ -678,14 +695,12 @@ class ApiGenerator:
   Builds the two methods (raw + regular variant) for one $operation.
   */
   build-operation_ tag-class/toit-gen.Class
+      --op-name/string
       --path/string
       --method/string
       --operation/Operation
       --parameters/List
       --api-client-field/toit-gen.VarDefinition -> none:
-    op-name := operation.operation-id
-        ? namer.toit-member-name operation.operation-id
-        : name-from-path_ path method
     has-cookie := parameters.any: | p/Parameter | p.in == Parameter.COOKIE
 
     request-body-type/toit-gen.Ref? := null
