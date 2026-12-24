@@ -27,8 +27,8 @@ class ItemsApi:
   constructor client/openapi-runtime.ApiClient:
     api-client_ = client
 
-  /** Variant of $(/widgets/{id}-get --id) that returns the raw HTTP response. */
-  /widgets/{id}-get --raw/True --id/string -> http.Response:
+  /** Variant of $(widgets-id-get --id) that returns the raw HTTP response. */
+  widgets-id-get --raw/True --id/string -> http.Response:
     path := "/widgets/{id}"
     headers := http.Headers
     query-params := []
@@ -43,8 +43,8 @@ class ItemsApi:
         --form-params={:}
         --content-type=null
 
-  /widgets/{id}-get --id/string:
-    /widgets/{id}-get --raw --id=id
+  widgets-id-get --id/string:
+    widgets-id-get --raw --id=id
     return null
 
 
