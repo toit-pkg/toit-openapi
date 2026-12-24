@@ -25,8 +25,9 @@ class Extensionable_:
 
   static extract-extensions o/Map -> Map?:
     extensions/Map? := null
-    o.do: | key/string value/any |
-      if key.starts-with "x-":
+    o.do: | key/any value/any |
+      // In YAML, keys like status codes can be integers.
+      if key is string and key.starts-with "x-":
         if extensions == null: extensions = {:}
         extensions[key] = value
     return extensions
@@ -200,7 +201,8 @@ class OpenApi extends Extensionable_:
         json-servers.size.repeat: | i |
           servers.add (Server.parse_ json-servers[i] context servers-pointer[i])
         servers
-    paths := Paths.parse_ o["paths"] context pointer["paths"]
+    // Since OpenAPI 3.1 the paths are optional.
+    paths := Paths.parse_ (o.get "paths" --if-absent=: {:}) context pointer["paths"]
     webhooks := o.get "webhooks" --if-present=: | json-webhooks/Map |
         webhooks-pointer := pointer["webhooks"]
         json-webhooks.map: | key/string value |
@@ -242,7 +244,7 @@ class OpenApi extends Extensionable_:
       "paths": paths.to-json,
     }
     if json-schema-dialect: result["jsonSchemaDialect"] = json-schema-dialect
-    if servers: result["servers"] = servers.map: | _ server/Server | server.to-json
+    if servers: result["servers"] = servers.map: | server/Server | server.to-json
     if webhooks: result["webhooks"] = webhooks.map: | _ webhook/PathItem | webhook.to-json
     if components: result["components"] = components.to-json
     if security: result["security"] = security.map: it.to-json
@@ -680,8 +682,12 @@ class Paths extends Extensionable_:
     super --extensions=extensions
 
   static parse_ o/Map context/BuildContext pointer/JsonPointer -> Paths:
+    paths := {:}
+    o.do: | key/string value |
+      if not key.starts-with "x-":
+        paths[key] = PathItem.parse_ value context pointer[key]
     return Paths
-      --paths=o.map: | key value | PathItem.parse_ value context pointer[key]
+      --paths=paths
       --extensions=Extensionable_.extract-extensions o
 
   to-json -> Map:
@@ -831,7 +837,6 @@ class PathItem extends Extensionable_ implements PathItemOrReference:
               --if-absent=: Parameter.parse_ entry context parameter-pointer
           parameters.add parameter
 
-    if o.get "summary" or o.get "description": throw "HERE"
     result := PathItem
       --ref=o.get "\$ref"
       --summary=o.get "summary"
@@ -844,7 +849,9 @@ class PathItem extends Extensionable_ implements PathItemOrReference:
       --head=o.get "head" --if-present=: Operation.parse_ it context pointer["head"]
       --patch=o.get "patch" --if-present=: Operation.parse_ it context pointer["patch"]
       --trace=o.get "trace" --if-present=: Operation.parse_ it context pointer["trace"]
-      --servers=o.get "servers"
+      --servers=o.get "servers" --if-present=: | json-servers/List |
+          servers-pointer := pointer["servers"]
+          List json-servers.size: Server.parse_ json-servers[it] context servers-pointer[it]
       --parameters=parameters
       --extensions=Extensionable_.extract-extensions o
     context.add-to-store result --pointer=pointer
@@ -863,7 +870,7 @@ class PathItem extends Extensionable_ implements PathItemOrReference:
     if head: result["head"] = head.to-json
     if patch: result["patch"] = patch.to-json
     if trace: result["trace"] = trace.to-json
-    if servers: result["servers"] = servers
+    if servers: result["servers"] = servers.map: | server/Server | server.to-json
     if parameters: result["parameters"] = parameters.map: | value | value.to-json
     add-extensions-to-json_ result
     return result
@@ -1451,10 +1458,11 @@ class Parameter extends Extensionable_ implements ParameterOrReference:
     if deprecated: result["deprecated"] = deprecated
     if allow-empty-value: result["allowEmptyValue"] = allow-empty-value
     if style: result["style"] = style
-    if explode: result["explode"] = explode
+    // The default depends on the style, so 'false' matters.
+    if explode != null: result["explode"] = explode
     if allow-reserved: result["allowReserved"] = allow-reserved
     if schema: result["schema"] = schema.to-json
-    if example: result["example"] = example
+    if example != null: result["example"] = example
     if examples: result["examples"] = examples.map: | _ value | value.to-json
     if content: result["content"] = content.map: | _ value | value.to-json
     add-extensions-to-json_ result
@@ -1584,7 +1592,7 @@ class MediaType extends Extensionable_:
   to-json -> Map:
     result := {:}
     if schema: result["schema"] = schema.to-json
-    if example: result["example"] = example
+    if example != null: result["example"] = example
     if examples: result["examples"] = examples.map: | _ value | value.to-json
     if encoding: result["encoding"] = encoding.map: | _ value | value.to-json
     add-extensions-to-json_ result
@@ -1699,7 +1707,8 @@ class Encoding extends Extensionable_:
     if content-type: result["contentType"] = content-type
     if headers: result["headers"] = headers.map: | _ value | value.to-json
     if style: result["style"] = style
-    if explode: result["explode"] = explode
+    // The default depends on the style, so 'false' matters.
+    if explode != null: result["explode"] = explode
     if allow-reserved: result["allowReserved"] = allow-reserved
     add-extensions-to-json_ result
     return result
@@ -1754,7 +1763,9 @@ class Responses extends Extensionable_:
           --if-absent=: Response.parse_ response-json context default-pointer
 
     responses := {:}
-    o.do: | key/string value/any |
+    o.do: | json-key/any value/any |
+      // Without quotes, YAML status codes are integers.
+      key := "$json-key"
       // The key must either be a status code (3 digits) or a range (1 digit
       // followed by 2 'X' characters).
       if key.size == 3 and
@@ -1911,6 +1922,7 @@ class Callback extends Extensionable_ implements CallbackOrReference:
   static parse_ o/Map context/BuildContext pointer/JsonPointer:
     callbacks := {:}
     o.do: | key/string value |
+      if key.starts-with "x-": continue.do
       callbacks[RuntimeExpression key] = value.get "\$ref"
           --if-present=: Reference.parse_ --kind=Reference.PATH-ITEM value context pointer[key]
           --if-absent=: PathItem.parse_ value context pointer[key]
@@ -1924,6 +1936,7 @@ class Callback extends Extensionable_ implements CallbackOrReference:
     result := {:}
     callbacks.do: | key value |
       result[key.expression] = value.to-json
+    add-extensions-to-json_ result
     return result
 
 /**
@@ -1983,7 +1996,7 @@ class Example extends Extensionable_ implements ExampleOrReference:
     result := {:}
     if summary: result["summary"] = summary
     if description: result["description"] = description
-    if value: result["value"] = value
+    if value != null: result["value"] = value
     if external-value: result["externalValue"] = external-value
     add-extensions-to-json_ result
     return result
@@ -2176,7 +2189,15 @@ See [Reference Object](https://spec.openapis.org/oas/v3.1.0#relativeReferencesUR
 
 Note: this class does not allow to be extended.
 */
-class Reference implements ResponseOrReference:
+class Reference implements
+    ResponseOrReference
+    ParameterOrReference
+    ExampleOrReference
+    RequestBodyOrReference
+    SecuritySchemeOrReference
+    LinkOrReference
+    CallbackOrReference
+    PathItemOrReference:
   hash-code/int ::= hash-code-counter_++
 
   static RESPONSE ::= 1
@@ -2230,39 +2251,41 @@ class Reference implements ResponseOrReference:
         --summary=o.get "summary"
         --description=o.get "description"
     context.references.add reference
+    // Components can be references themselves.
+    context.add-to-store reference --pointer=pointer
     return reference
 
   resolved-response -> Response:
     if kind != RESPONSE: throw "Reference is not a response"
-    return resolved_
+    return resolved_.resolved-response
 
   resolved-parameter -> Parameter:
     if kind != PARAMETER: throw "Reference is not a parameter"
-    return resolved_
+    return resolved_.resolved-parameter
 
   resolved-example -> Example:
     if kind != EXAMPLE: throw "Reference is not an example"
-    return resolved_
+    return resolved_.resolved-example
 
   resolved-request-body -> RequestBody:
     if kind != REQUEST-BODY: throw "Reference is not a request body"
-    return resolved_
+    return resolved_.resolved-request-body
 
   resolved-security-scheme -> SecurityScheme:
     if kind != SECURITY-SCHEME: throw "Reference is not a security scheme"
-    return resolved_
+    return resolved_.resolved-security-scheme
 
   resolved-link -> Link:
     if kind != LINK: throw "Reference is not a link"
-    return resolved_
+    return resolved_.resolved-link
 
   resolved-callback -> Callback:
     if kind != CALLBACK: throw "Reference is not a callback"
-    return resolved_
+    return resolved_.resolved-callback
 
   resolved-path-item -> PathItem:
     if kind != PATH-ITEM: throw "Reference is not a path item"
-    return resolved_
+    return resolved_.resolved-path-item
 
   to-json -> Map:
     result := {
