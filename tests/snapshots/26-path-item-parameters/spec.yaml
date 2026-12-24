@@ -1,0 +1,49 @@
+openapi: 3.1.0
+info:
+  title: Path Item Parameters
+  version: 1.0.0
+paths:
+  /shops/{shop}/items:
+    parameters:
+      - name: shop
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: limit
+        in: query
+        schema:
+          type: string
+    get:
+      operationId: listItems
+      tags: [items]
+      parameters:
+        - name: limit
+          in: query
+          description: Overrides the parameter of the path item.
+          schema:
+            type: integer
+        - name: tags
+          in: query
+          description: The default for query parameters is to explode lists.
+          schema:
+            type: array
+            items:
+              type: string
+        - name: ids
+          in: query
+          explode: false
+          schema:
+            type: array
+            items:
+              type: integer
+        - name: X-Filter
+          in: header
+          explode: true
+          schema:
+            type: object
+            additionalProperties:
+              type: string
+      responses:
+        '200':
+          description: OK
