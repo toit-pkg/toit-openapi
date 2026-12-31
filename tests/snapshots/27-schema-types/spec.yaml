@@ -1,0 +1,54 @@
+openapi: 3.1.0
+info:
+  title: Schema Types
+  version: 1.0.0
+paths:
+  /items:
+    get:
+      operationId: listItems
+      tags: [items]
+      parameters:
+        - name: color
+          in: query
+          schema:
+            $ref: '#/components/schemas/Color'
+        - name: size
+          in: query
+          schema:
+            type: [string, "null"]
+        - name: count
+          in: query
+          schema:
+            type: [integer, string]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Items'
+    post:
+      operationId: addItems
+      tags: [items]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Items'
+      responses:
+        '200':
+          description: OK
+components:
+  schemas:
+    Color:
+      type: string
+      enum: [red, green]
+    Item:
+      type: object
+      properties:
+        name:
+          type: string
+    Items:
+      type: array
+      items:
+        $ref: '#/components/schemas/Item'
