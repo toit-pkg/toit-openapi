@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD0-style license that can be
 // found in the tests/LICENSE file.
 
+import encoding.yaml
 import expect show *
 import json-pointer show JsonPointer
 import openapi-gen.openapi show *
@@ -36,6 +37,7 @@ main:
   test-security-scheme
   test-oauth-flow
   test-security-requirements
+  test-documents
 
 // Example from 4.8.2.2.
 INFO-EXAMPLE ::= {
@@ -1550,3 +1552,135 @@ test-security-requirements:
 
   json = operation.to-json
   expect-structural-equals SECURITY-OPTIONAL-OAUTH-EXAMPLE json
+
+DOCUMENT ::= """
+openapi: 3.1.0
+info:
+  title: Test
+  version: "1"
+servers:
+  - url: https://example.com
+paths:
+  x-paths: extension
+  /items/{id}:
+    summary: Items
+    description: All about items.
+    servers:
+      - url: https://items.example.com
+    parameters:
+      - \$ref: "#/components/parameters/id"
+    get:
+      parameters:
+        - name: tags
+          in: query
+          explode: false
+          example: false
+          schema:
+            type: array
+      requestBody:
+        \$ref: "#/components/requestBodies/body"
+      responses:
+        200:
+          description: Numeric status code.
+        404:
+          \$ref: "#/components/responses/missing"
+        default:
+          description: Default.
+          headers:
+            X-Limit:
+              \$ref: "#/components/headers/limit"
+          links:
+            next:
+              \$ref: "#/components/links/next"
+      callbacks:
+        done:
+          \$ref: "#/components/callbacks/done"
+components:
+  parameters:
+    id:
+      \$ref: "#/components/parameters/real-id"
+    real-id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+  requestBodies:
+    body:
+      content:
+        text/plain:
+          examples:
+            no:
+              \$ref: "#/components/examples/no"
+  responses:
+    missing:
+      description: Missing.
+  headers:
+    limit:
+      schema:
+        type: integer
+  links:
+    next:
+      operationId: next
+      parameters:
+        page: 2
+  callbacks:
+    done:
+      x-callback: extension
+      "{\$request.query.url}":
+        post:
+          responses:
+            200:
+              description: OK
+  examples:
+    no:
+      value: false
+"""
+
+test-documents:
+  json := yaml.parse DOCUMENT
+  openapi := build json --uri="https://example.com/openapi.yaml"
+
+  path-item/PathItem := openapi.paths.paths["/items/{id}"]
+  expect-equals 1 openapi.paths.paths.size
+  expect-equals "Items" path-item.summary
+  expect-equals "https://items.example.com" (path-item.servers.first as Server).url
+  parameter/ParameterOrReference := path-item.parameters.first
+  expect-equals "id" parameter.resolved-parameter.name
+
+  operation := path-item.get
+  body-content := operation.request-body.resolved-request-body.content["text/plain"] as MediaType
+  example/ExampleOrReference := body-content.examples["no"]
+  expect-equals false example.resolved-example.value
+  callback/CallbackOrReference := operation.callbacks["done"]
+  expect-equals 1 callback.resolved-callback.callbacks.size
+
+  responses := operation.responses
+  expect-equals ["200", "404"] responses.responses.keys
+  missing/ResponseOrReference := responses.responses["404"]
+  expect-equals "Missing." missing.resolved-response.description
+  default/Response := responses.default
+  header/ParameterOrReference := default.headers["X-Limit"]
+  expect header.resolved-parameter.is-header
+  link/LinkOrReference := default.links["next"]
+  expect-equals "next" link.resolved-link.operation-id
+
+  // Except for the status codes the output is the same as the input.
+  expected-responses := json["paths"]["/items/{id}"]["get"]["responses"]
+  json["paths"]["/items/{id}"]["get"]["responses"] = {
+    "200": expected-responses[200],
+    "404": expected-responses[404],
+    "default": expected-responses["default"],
+  }
+  callback-post := json["components"]["callbacks"]["done"]["{\$request.query.url}"]["post"]
+  callback-post["responses"] = { "200": { "description": "OK" } }
+  expect-structural-equals json openapi.to-json
+
+  // A document with only webhooks.
+  webhooks := build {
+    "openapi": "3.1.0",
+    "info": { "title": "Test", "version": "1" },
+    "webhooks": { "new": { "post": { "responses": { "200": { "description": "OK" } } } } },
+  }
+  expect webhooks.paths.paths.is-empty
+  expect-equals ["new"] webhooks.webhooks.keys
